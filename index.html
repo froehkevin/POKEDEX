@@ -28,7 +28,7 @@ button{cursor:pointer}
 .dex{flex:1 1 auto;width:100%;min-height:100vh;display:flex;flex-direction:column;background:#d10a2c;border-right:14px solid #9c0820;box-shadow:inset 0 0 0 1px #ffffff22;position:relative}
 .dex::after{content:"";position:absolute;right:-14px;top:0;bottom:0;width:14px;background:linear-gradient(90deg,#7d0619,#b30a25 45%,#7d0619)}
 /* couvercle : partie haute avec la marche en biais */
-.lid{display:flex;align-items:center;gap:14px;padding:calc(14px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 30px calc(16px + env(safe-area-inset-left));position:relative;background:#e3123a;clip-path:polygon(0 0,100% 0,100% 62%,64% 62%,56% 100%,0 100%);filter:drop-shadow(0 4px 0 #8f071c)}
+.lid{display:flex;align-items:center;gap:14px;padding:calc(14px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 30px calc(16px + env(safe-area-inset-left));position:relative;background:#e3123a;clip-path:polygon(0 0,100% 0,100% calc(100% - 24px),64% calc(100% - 24px),56% 100%,0 100%)}
 .lens{flex:none;width:76px;height:76px;border-radius:50%;border:6px solid #f2f2f2;background:radial-gradient(circle at 36% 32%,#e9f7ff 0 8%,#6cc6ff 16%,#1f8fe0 46%,#0b4f98 82%);box-shadow:0 0 0 3px #7d0619,inset 0 -6px 10px #0005;padding:0}
 .lens.busy{animation:glow .7s ease-in-out infinite alternate}
 @keyframes glow{to{box-shadow:0 0 0 3px #7d0619,0 0 34px 10px #7fd2ff}}
@@ -68,8 +68,8 @@ button{cursor:pointer}
 .view{padding:14px;flex:1}
 .view[hidden]{display:none}
 /* liste */
-.tools{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;position:sticky;top:0;z-index:2;background:var(--scr);padding:12px 14px;margin:-14px -14px 10px;border-bottom:1px solid var(--line)}
-.tools input,.tools select{height:44px;border:2px solid var(--line);border-radius:10px;background:var(--card);padding:0 10px;font-size:16px}
+.tools{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;position:sticky;top:0;z-index:2;background:var(--scr);padding:12px 14px;margin:-14px -14px 10px;border-bottom:1px solid var(--line)}
+.tools input,.tools select{height:44px;border:2px solid var(--line);border-radius:10px;background:var(--card);padding:0 10px;font-size:16px;width:100%}
 .tools input{grid-column:1/-1}
 .tog{display:flex;align-items:center;gap:6px;font-size:14px;grid-column:1/-1}
 .tog input{height:20px;width:20px}
@@ -166,7 +166,9 @@ details.cfg summary{font-weight:800;cursor:pointer;min-height:32px;display:flex;
 .how{display:inline-block;font-size:12px;font-weight:800;border-radius:6px;padding:0 6px;margin-top:2px}.how.dev{background:#d9f5e0;color:#0c4a1d}.how.api{background:#dcecff;color:#0b3a73}.res.old{opacity:.55}
 .conf{display:inline-block;font-size:12px;font-weight:800;background:var(--acc);color:#111;border-radius:6px;padding:0 6px;margin-left:6px}
 /* commandes sous l'écran */
-.pad{display:grid;grid-template-columns:52px auto minmax(0,1fr) 116px;gap:14px;align-items:center;padding:10px 16px calc(16px + env(safe-area-inset-bottom));position:sticky;bottom:0;background:#d10a2c;box-shadow:0 -6px 12px #d10a2c}
+.pad{display:grid;grid-template-columns:52px auto minmax(0,1fr) 116px;gap:14px;align-items:center;padding:6px 16px calc(14px + env(safe-area-inset-bottom));position:sticky;bottom:0;background:#d10a2c}
+/* téléphone et tablette : l'appareil remplit l'écran, seul l'écran gris défile */
+@media(max-width:999px){html,body{height:100%;overflow:hidden}.wrap{height:100dvh;min-height:0}.dex{height:100dvh;min-height:0}.bezel{min-height:0;margin-bottom:6px}.screen{min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}.pad{position:static}}
 .pad button{border:0;padding:0}
 .rnd{width:52px;height:52px;border-radius:50%;background:#1d1d1d;color:#fff;font-size:18px;box-shadow:inset 0 -4px 0 #0007}
 .pills{display:flex;flex-direction:column;gap:10px}
@@ -296,8 +298,8 @@ function buildList(){
   const gens=[...new Set(D.map(p=>p.generation))].sort((a,b)=>a-b);
   $('#vList').innerHTML=`<div class="tools">
     <input id="q" type="search" placeholder="Nom ou numéro (ex. Pikachu, 25)" aria-label="Rechercher">
-    <select id="ft" aria-label="Type"><option value="">Tous les types</option>${types.map(([fr,id])=>`<option value="${id}">${esc(fr)}</option>`).join('')}</select>
-    <select id="fg" aria-label="Génération"><option value="">Toutes générations</option>${gens.map(g=>`<option value="${g}">Génération ${g}</option>`).join('')}</select>
+    <select id="ft" aria-label="Type"><option value="">Tous types</option>${types.map(([fr,id])=>`<option value="${id}">${esc(fr)}</option>`).join('')}</select>
+    <select id="fg" aria-label="Génération"><option value="">Toutes gén.</option>${gens.map(g=>`<option value="${g}">Génération ${g}</option>`).join('')}</select>
     <label class="tog"><input type="checkbox" id="ff"> Inclure les formes (Méga, Gigamax, régionales…)</label>
   </div><p class="count" id="cnt"></p><div class="grid" id="grid"></div>`;
   try{const s=JSON.parse(localStorage.getItem('dexf')||'{}');$('#ft').value=s.t||'';$('#fg').value=s.g||'';$('#ff').checked=!!s.f}catch(e){}
@@ -655,9 +657,10 @@ $('#prev').addEventListener('click',()=>step(-1));$('#next').addEventListener('c
 $('#speak').addEventListener('click',speak);$('#speak2').addEventListener('click',speak);
 $('#prev2').addEventListener('click',()=>step(-1));$('#next2').addEventListener('click',()=>step(1));
 $('#home2').addEventListener('click',()=>{location.hash=''});$('#scan2').addEventListener('click',goScan);
-$('#top').addEventListener('click',()=>scrollTo({top:0,behavior:'smooth'}));
-$('#up').addEventListener('click',()=>scrollBy({top:-innerHeight*.6,behavior:'smooth'}));
-$('#down').addEventListener('click',()=>scrollBy({top:innerHeight*.6,behavior:'smooth'}));
+const scroller=()=>innerWidth<1000?$('.screen'):window;
+$('#top').addEventListener('click',()=>scroller().scrollTo({top:0,behavior:'smooth'}));
+$('#up').addEventListener('click',()=>scroller().scrollBy({top:-innerHeight*.5,behavior:'smooth'}));
+$('#down').addEventListener('click',()=>scroller().scrollBy({top:innerHeight*.5,behavior:'smooth'}));
 $('#keys').addEventListener('click',e=>{const b=e.target.closest('button');if(!b||!$('#fg'))return;$('#fg').value=b.dataset.g;filter();location.hash='';});
 document.addEventListener('keydown',e=>{if(e.target.matches('input,select'))return;if(e.key==='ArrowLeft'&&!$('#vDetail').hidden)step(-1);if(e.key==='ArrowRight'&&!$('#vDetail').hidden)step(1)});
 {const w=$('.wrap'),f=$('#fold');const set=o=>{w.classList.toggle('open',o);f.textContent=o?'◀':'▶';f.setAttribute('aria-expanded',o);f.setAttribute('aria-label',o?'Fermer le volet droit':'Ouvrir le volet droit');try{localStorage.setItem('dexside',o?'1':'')}catch(e){}};
