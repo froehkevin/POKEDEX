@@ -409,12 +409,12 @@ async function shrink(src){
     await new Promise((ok,ko)=>{img.onload=ok;img.onerror=ko;img.src=url});
     w=img.naturalWidth;h=img.naturalHeight;draw=img;
   }else{w=src.videoWidth;h=src.videoHeight;draw=src}
-  const k=Math.min(1,1280/Math.max(w,h)),cv=document.createElement('canvas');
+  const k=Math.min(1,1024/Math.max(w,h)),cv=document.createElement('canvas');
   cv.width=Math.round(w*k);cv.height=Math.round(h*k);
   cv.getContext('2d').drawImage(draw,0,0,cv.width,cv.height);
-  const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',.85));
+  const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',.8));
   if(!url)url=URL.createObjectURL(blob);
-  const b64=cv.toDataURL('image/jpeg',.85).split(',')[1];
+  const b64=cv.toDataURL('image/jpeg',.8).split(',')[1];
   return {url,blob,b64};
 }
 const PROMPT=`Tu es le moteur de reconnaissance d'un Pokédex. L'image peut montrer un Pokémon sur n'importe quel support : carte à collectionner, figurine, peluche, jouet, écran de jeu ou de dessin animé, dessin à la main, autocollant, vêtement, photo floue ou de biais.
@@ -460,13 +460,19 @@ async function ask(b64,signal){
   let r,j;
   if(prov==='gemini'){
     const models=S.model?[S.model]:await geminiModels(key,signal);
-    let last=null,rs=[];const errs=[];
+    let last=null,rs=[],netTries=0;const errs=[],t0=performance.now();
     for(const m of models){
       if(last)errs.push(last.message);
       try{
         ({r,j,reasons:rs}=await gfetch(`models/${encodeURIComponent(m)}:generateContent`,key,{method:'POST',signal,headers:{'content-type':'application/json'},
           body:JSON.stringify({contents:[{role:'user',parts:[{inline_data:{mime_type:'image/jpeg',data:b64}},{text:PROMPT}]}],generationConfig:{temperature:0.2,responseMimeType:'application/json'}})}));
-      }catch(e){if(e.name==='AbortError')throw e;throw err('network','Erreur réseau : '+e.message)}
+      }catch(e){
+        if(signal?.aborted)throw e;
+        const sec=Math.round((performance.now()-t0)/1000);
+        last=err('network',`Erreur réseau : ${e.message} (${m}, ${localStorage.getItem('dexgauth')||'header'}, après ${sec} s, image ${Math.round(b64.length*3/4/1024)} Ko)`);
+        if(netTries++<1){await new Promise(z=>setTimeout(z,1500));models.splice(models.indexOf(m)+1,0,m)}
+        continue;
+      }
       const det=`${m} · HTTP ${r.status}${j.error?.status?' '+j.error.status:''} : ${j.error?.message||''}${rs.length?' ['+rs.join(' ; ')+']':''}`;
       if(r.ok){
         const c=j.candidates?.[0],t=(c?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('');
