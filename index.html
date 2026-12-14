@@ -163,6 +163,7 @@ details.cfg summary{font-weight:800;cursor:pointer;min-height:32px;display:flex;
 .res .art{width:84px}
 .res b{font-size:18px}
 .res p{margin:2px 0 0;font-size:14px;color:var(--mute)}
+.how{display:inline-block;font-size:12px;font-weight:800;border-radius:6px;padding:0 6px;margin-top:2px}.how.dev{background:#d9f5e0;color:#0c4a1d}.how.api{background:#dcecff;color:#0b3a73}.res.old{opacity:.55}
 .conf{display:inline-block;font-size:12px;font-weight:800;background:var(--acc);color:#111;border-radius:6px;padding:0 6px;margin-left:6px}
 /* commandes sous l'écran */
 .pad{display:grid;grid-template-columns:52px auto minmax(0,1fr) 116px;gap:14px;align-items:center;padding:10px 16px calc(16px + env(safe-area-inset-bottom));position:sticky;bottom:0;background:#d10a2c;box-shadow:0 -6px 12px #d10a2c}
@@ -211,7 +212,9 @@ details.cfg summary{font-weight:800;cursor:pointer;min-height:32px;display:flex;
       <div id="sres"></div>
       <details class="cfg" id="cfg">
         <summary>⚙️ Réglages de la reconnaissance</summary>
-        <p class="note">La reconnaissance utilise une intelligence artificielle en ligne. Votre clé reste enregistrée uniquement sur cet appareil et la photo est envoyée directement au service choisi.</p>
+        <p class="note">Facultatif : une clé d'IA en ligne (Gemini ou Claude) améliore les cas difficiles. Elle reste enregistrée uniquement sur cet appareil, et la photo n'est envoyée au service que lorsque l'appareil n'est pas sûr.</p>
+        <label class="tog" style="margin-top:8px"><input type="checkbox" id="loc" checked> Reconnaître d'abord sur l'appareil (gratuit, sans Internet)</label>
+        <p class="note">Sans clé, seule la reconnaissance sur l'appareil est utilisée. Avec une clé, l'IA en ligne prend le relais quand l'appareil n'est pas sûr.</p>
         <label class="f">Service
           <select id="prov">
             <option value="gemini">Google Gemini (offre gratuite)</option>
@@ -242,6 +245,7 @@ details.cfg summary{font-weight:800;cursor:pointer;min-height:32px;display:flex;
   <div class="blk"><button id="home2">Liste</button><button id="scan2">Scanner</button><button class="ydot" id="speak2" aria-label="Lire la fiche">🔊</button></div>
 </aside>
 </div>
+<script src="js/local.js" defer></script>
 <script>
 {
 const $=s=>document.querySelector(s);
@@ -376,7 +380,7 @@ let instOk=false;
 function show(v){for(const id of ['vList','vDetail','vScan'])$('#'+id).hidden=id!==v;$('#inst').hidden=!(instOk&&v==='vList')}
 function route(){
   const h=location.hash.slice(1);
-  if(h==='scan'){show('vScan');$('#speak').hidden=true;return}
+  if(h==='scan'){show('vScan');$('#speak').hidden=true;if(window.DexLocal&&localStorage.getItem('dexlocal')!=='0')DexLocal.prepare().catch(()=>{});return}
   camStop();if(tts)speechSynthesis.cancel();
   const m=h.match(/^p-(\d+)$/),p=m&&byId.get(+m[1]);
   if(p){detail(p);show('vDetail');$('#speak').hidden=!tts;window.scrollTo(0,0);$('.screen').scrollTop=0;return}
@@ -415,7 +419,7 @@ async function shrink(src){
   const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',.8));
   if(!url)url=URL.createObjectURL(blob);
   const b64=cv.toDataURL('image/jpeg',.8).split(',')[1];
-  return {url,blob,b64};
+  return {url,blob,b64,cv};
 }
 const PROMPT=`Tu es le moteur de reconnaissance d'un Pokédex. L'image peut montrer un Pokémon sur n'importe quel support : carte à collectionner, figurine, peluche, jouet, écran de jeu ou de dessin animé, dessin à la main, autocollant, vêtement, photo floue ou de biais.
 Identifie le ou les Pokémon visibles (3 au maximum, du plus probable au moins probable). Sur une carte, fie-toi à l'illustration ET au nom imprimé.
@@ -540,37 +544,71 @@ function camStop(){
   const v=$('#vid');v.srcObject=null;v.hidden=true;
   $('#camOn').hidden=false;$('#shot').hidden=true;$('#camOff').hidden=true;
 }
+const busy=on=>{$('#finder').classList.toggle('busy',on);$('#lens').classList.toggle('busy',on)};
+const tag=how=>how==='api'?`<span class="how api">☁️ via ${S.prov==='claude'?'Claude':'Gemini'}</span>`:`<span class="how dev">📱 sur l'appareil${how==='texte'?' · nom lu':''}</span>`;
+function show3(list,append){
+  const h=list.map(r=>`<a class="res" href="#p-${r.p.id}">${art(r.p,false)}<div><b>${esc(r.p.nom_fr)}</b><span class="conf">${Math.round(r.conf*100)} %</span><br>${tag(r.how)}<p>${pad(r.p.numero_national)} · ${esc(r.hint||'')}</p></div></a>`).join('');
+  $('#sres').insertAdjacentHTML(append?'beforeend':'afterbegin',h);
+}
+let lastIm=null;
 async function scan(src){
   if(!src)return;
   const st=$('#sstat'),res=$('#sres'),fd=$('#finder');
   res.innerHTML='';
-  if(!S.key){st.textContent="Pour scanner, ajoutez d'abord une clé dans les réglages ci-dessous (gratuit avec Google Gemini).";$('#cfg').open=true;return}
   let im;
   try{im=await shrink(src)}catch(e){st.textContent="Image illisible. Essayez une photo en JPEG ou PNG.";return}
-  camStop();
+  lastIm=im;camStop();
   fd.querySelector('img')?.remove();const el=new Image();el.src=im.url;el.alt='Photo à analyser';fd.prepend(el);$('#fhint').hidden=true;
-  fd.classList.add('busy');$('#lens').classList.add('busy');st.textContent='Analyse en cours…';
-  ctl?.abort();ctl=new AbortController();
+  busy(true);ctl?.abort();ctl=new AbortController();const my=ctl;
+  // 1) sur l'appareil
+  let loc=null;
+  if(localStorage.getItem('dexlocal')!=='0'&&window.DexLocal){
+    try{
+      st.textContent='Préparation de la reconnaissance sur l\'appareil…';
+      await DexLocal.prepare(t=>{if(ctl===my)st.textContent=t});
+      loc=await DexLocal.recognize(im.cv,D,t=>{if(ctl===my)st.textContent=t});
+    }catch(e){console.warn(e);loc=null;st.textContent='Reconnaissance sur l\'appareil indisponible ('+e.message+').'}
+  }
+  if(ctl!==my)return;
+  const top=loc&&loc.results[0],sure=top&&top.conf>=0.6;
+  if(loc&&loc.results.length){
+    show3(sure?loc.results.slice(0,1).concat(loc.results.slice(1).filter(r=>r.conf>=0.1)):loc.results);
+    st.textContent=sure?'Pokémon identifié sur l\'appareil.':'Pas sûr : voici les Pokémon les plus ressemblants.';
+  }
+  if(sure){busy(false);addAsk();if(top.conf>=0.85)setTimeout(()=>{if(location.hash==='#scan'&&ctl===my)location.hash='p-'+top.p.id},1600);return}
+  // 2) en secours : IA en ligne si une clé est enregistrée
+  if(!S.key){busy(false);if(!loc)st.textContent="Reconnaissance impossible sur cet appareil. Ajoutez une clé dans les réglages pour utiliser l'IA en ligne.";else st.textContent+=' Pour une réponse plus sûre, ajoutez une clé d\'IA dans les réglages.';return}
+  await askApi(im,my,!!(loc&&loc.results.length));
+}
+async function askApi(im,my,keep){
+  const st=$('#sstat');busy(true);
+  const prev=st.textContent;st.textContent=(keep?prev+' ':'')+'Vérification avec l\'IA en ligne…';
   let out=null;
   try{
     if(!navigator.onLine)throw err('offline');
-    const t=await ask(im.b64,ctl.signal),j=t.slice(t.indexOf('{'),t.lastIndexOf('}')+1);
+    const t=await ask(im.b64,my.signal),j=t.slice(t.indexOf('{'),t.lastIndexOf('}')+1);
     try{out=JSON.parse(j)}catch(x){throw err('parse','Réponse illisible : '+t.slice(0,200))}
     if(Array.isArray(out))out={pokemons:out};
   }catch(e){
-    fd.classList.remove('busy');$('#lens').classList.remove('busy');
-    if(e.name==='AbortError')return;
-    const M={busy:"Les serveurs de Google sont surchargés en ce moment. Réessayez dans une minute.",network:"Impossible de joindre le service (réseau).",empty:"Le service n'a rien répondu.",location:"Google n'autorise pas ce service depuis votre pays.",rate_limited:"Trop de scans d'affilée, patientez une minute.",bad_key:"La clé est refusée par le service. Vérifiez-la dans les réglages.",bad_model:"Ce modèle n'existe pas ou plus. Videz le champ « Modèle » dans les réglages.",no_credit:"Le compte Claude n'a plus de crédit.",offline:"Pas de connexion Internet : le scan a besoin du réseau.",no_key:"Ajoutez une clé dans les réglages."};
-    st.innerHTML=esc(M[e.code]||'Analyse impossible.')+(e.message&&e.message!==e.code?'<br><small style="font-weight:400;color:var(--mute)">Détail : '+esc(hide(e.message).slice(0,400))+'</small>':'');
+    busy(false);
+    if(e.name==='AbortError'||ctl!==my)return;
+    const M={busy:"Les serveurs de l'IA en ligne sont surchargés. Réessayez dans une minute.",network:"Impossible de joindre l'IA en ligne (réseau).",empty:"L'IA en ligne n'a rien répondu.",location:"Google n'autorise pas ce service depuis votre pays.",rate_limited:"Trop de scans d'affilée, patientez une minute.",bad_key:"La clé est refusée par le service. Vérifiez-la dans les réglages.",bad_model:"Ce modèle n'existe pas ou plus. Videz le champ « Modèle » dans les réglages.",no_credit:"Le compte Claude n'a plus de crédit.",offline:"Pas de connexion Internet pour l'IA en ligne.",no_key:"Ajoutez une clé dans les réglages."};
+    st.innerHTML=(keep?esc(prev)+'<br>':'')+esc(M[e.code]||'Analyse en ligne impossible.')+(e.message&&e.message!==e.code?'<br><small style="font-weight:400;color:var(--mute)">Détail : '+esc(hide(e.message).slice(0,400))+'</small>':'');
     if(e.code==='bad_key'||e.code==='bad_model')$('#cfg').open=true;
     return;
   }
-  fd.classList.remove('busy');$('#lens').classList.remove('busy');
+  busy(false);if(ctl!==my)return;
   const hits=(out.pokemons||[]).map(g=>({g,p:match(g)})).filter(x=>x.p);
-  if(!hits.length){st.textContent='Aucun Pokémon reconnu. '+(out.remarque||'');return}
-  st.textContent=(hits.length>1?hits.length+' Pokémon possibles':'Pokémon identifié')+(out.support?' · support : '+out.support:'');
-  res.innerHTML=hits.map(({g,p})=>`<a class="res" href="#p-${p.id}">${art(p,false)}<div><b>${esc(p.nom_fr)}</b><span class="conf">${Math.round((+g.confiance||0)*100)} %</span><p>${pad(p.numero_national)} · ${esc(g.indice||'')}</p></div></a>`).join('');
-  if(hits.length===1||(+hits[0].g.confiance||0)>=.85)setTimeout(()=>{if(location.hash==='#scan')location.hash='p-'+hits[0].p.id},1400);
+  if(!hits.length){st.textContent=(keep?prev+' ':'')+'L\'IA en ligne ne reconnaît aucun Pokémon. '+(out.remarque||'');return}
+  st.textContent=(hits.length>1?hits.length+' Pokémon possibles':'Pokémon identifié')+' par l\'IA en ligne'+(out.support?' · support : '+out.support:'');
+  $('#sres').querySelectorAll('.res').forEach(a=>a.classList.add('old'));
+  show3(hits.map(({g,p})=>({p,conf:+g.confiance||0,how:'api',hint:g.indice})));
+  if(hits.length===1||(+hits[0].g.confiance||0)>=.85)setTimeout(()=>{if(location.hash==='#scan'&&ctl===my)location.hash='p-'+hits[0].p.id},1600);
+}
+function addAsk(){
+  if(!S.key||!lastIm)return;
+  $('#sres').insertAdjacentHTML('beforeend','<button class="btn alt" id="askBtn" style="margin-top:10px">☁️ Vérifier avec l\'IA en ligne</button>');
+  $('#askBtn').addEventListener('click',e=>{e.target.remove();ctl?.abort();ctl=new AbortController();askApi(lastIm,ctl,true)});
 }
 
 $('#camOn').addEventListener('click',camStart);
@@ -609,7 +647,7 @@ $('#test').addEventListener('click',async()=>{
   }catch(e){cs.textContent='Erreur réseau : '+e.message}
 });
 $('#forget').addEventListener('click',()=>{const p=$('#prov').value;localStorage.removeItem('dexkey_'+p);$('#key').value='';$('#cstat').textContent='Clé effacée de cet appareil.'});
-if(!S.key)$('#cfg').open=true;
+$('#loc').checked=localStorage.getItem('dexlocal')!=='0';$('#loc').addEventListener('change',e=>localStorage.setItem('dexlocal',e.target.checked?'1':'0'));
 const goScan=()=>{location.hash='scan'};
 $('#lens').addEventListener('click',goScan);$('#scanBtn').addEventListener('click',goScan);
 $('#home').addEventListener('click',()=>{location.hash=''});
