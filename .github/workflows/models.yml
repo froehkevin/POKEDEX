@@ -1,0 +1,24 @@
+name: Préparer la reconnaissance locale
+on:
+  push:
+    branches: [main]
+    paths: ['tools/models/**']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install onnxruntime numpy pillow huggingface_hub tokenizers
+      - run: python tools/models/build.py "$(cat tools/models/candidates.txt)"
+      - name: Enregistrer les fichiers
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add models
+          git commit -m "Modèle et empreintes pour la reconnaissance locale" || echo rien
+          git push
