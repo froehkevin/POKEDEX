@@ -392,7 +392,11 @@ function step(d){
 }
 
 /* scanner */
-const S={get prov(){return localStorage.getItem('dexprov')||'gemini'},get key(){return localStorage.getItem('dexkey_'+this.prov)||''},get model(){return localStorage.getItem('dexmodel_'+this.prov)||''}};
+const isModel=m=>/^(gemini|claude|models\/)[a-z0-9.\-\/]*$/i.test(m);
+const isKey=k=>/^(AIza|AQ\.|sk-ant-)/.test(k)||(k.length>=30&&!isModel(k));
+const clean=v=>String(v||'').replace(/[\s"'«»“”]/g,'');
+const S={get prov(){return localStorage.getItem('dexprov')||'gemini'},get key(){const k=clean(localStorage.getItem('dexkey_'+this.prov)),m=clean(localStorage.getItem('dexmodel_'+this.prov));return isKey(k)||!isKey(m)?k:m},get model(){const m=clean(localStorage.getItem('dexmodel_'+this.prov));return isModel(m)?m.replace(/^models\//,''):''}};
+const hide=(t,k)=>{t=String(t||'');for(const x of [k,S.key,clean(localStorage.getItem('dexmodel_'+S.prov))])if(x&&x.length>8)t=t.split(x).join('•••');return t.replace(/\b(AIza[\w-]{10,}|AQ\.[\w.-]{10,}|sk-ant-[\w-]{10,})/g,'•••')};
 const DEF={gemini:'automatique',claude:'claude-sonnet-5-5'};
 const HELP={gemini:'Clé gratuite : ouvrez <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> avec un compte Google, touchez « Create API key », puis collez-la ici.',claude:'Clé payante : créez-la sur <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a> (compte avec crédit). Comptez environ un centime par scan.'};
 function cfgUI(){
@@ -419,12 +423,29 @@ Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
 {"pokemons":[{"numero":25,"nom_en":"Pikachu","nom_fr":"Pikachu","identifiant":"pikachu","confiance":0.95,"indice":"en français, ce qui a permis de le reconnaître (8 à 15 mots)"}],"support":"carte|figurine|peluche|écran|dessin|photo|autre","remarque":"phrase courte en français"}
 "numero" est le numéro du Pokédex national. "identifiant" est le nom de la forme au format PokéAPI (ex. raichu-alola, charizard-mega-x, charizard-gmax, darmanitan-galar-standard, pikachu) ; mets la forme normale si rien n'indique une forme spéciale. "confiance" va de 0 à 1. Si aucun Pokémon n'est visible, renvoie "pokemons":[] et explique dans "remarque".`;
 function err(code,msg){const e=new Error(msg||code);e.code=code;return e}
+const GA='https://generativelanguage.googleapis.com/v1beta/';
+// Envoie la clé de la façon acceptée par Google (en-tête x-goog-api-key, sinon Bearer, sinon ?key=) et retient celle qui marche.
+async function gfetch(path,key,opt={}){
+  const modes=['header','bearer','query'],saved=localStorage.getItem('dexgauth');
+  const order=saved?[saved,...modes.filter(m=>m!==saved)]:modes;
+  let r,j,reasons=[];
+  for(const mode of order){
+    const h={...(opt.headers||{})};let url=GA+path;
+    if(mode==='header')h['x-goog-api-key']=key;else if(mode==='bearer')h['authorization']='Bearer '+key;else url+=(url.includes('?')?'&':'?')+'key='+encodeURIComponent(key);
+    r=await fetch(url,{...opt,headers:h});j=await r.json().catch(()=>({}));
+    const reason=(j.error?.details||[]).map(d=>d.reason).filter(Boolean).join(',');
+    const authFail=r.status===401||((r.status===400||r.status===403)&&/API key|API_KEY|credential|ACCESS_TOKEN/i.test((j.error?.message||'')+reason));
+    if(!authFail){localStorage.setItem('dexgauth',mode);return {r,j,reasons}}
+    reasons.push(mode+' : '+(reason||j.error?.status||r.status));
+  }
+  return {r,j,reasons};
+}
 async function geminiModels(key,signal){
   const ok=localStorage.getItem('dexgok');let list=[];
   try{
-    const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=500',{signal,headers:{'x-goog-api-key':key}}),j=await r.json().catch(()=>({}));
+    const {r,j,reasons}=await gfetch('models?pageSize=500',key,{signal});
     if(r.ok)list=(j.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes('generateContent')).map(m=>m.name.replace('models/',''));
-    else if(r.status===400||r.status===401||r.status===403)throw err('bad_key',`liste des modèles · HTTP ${r.status} : ${j.error?.message||''}`);
+    else if(r.status===400||r.status===401||r.status===403)throw err('bad_key',`liste des modèles · HTTP ${r.status} : ${j.error?.message||''} [${reasons.join(' ; ')}]`);
   }catch(e){if(e.code==='bad_key'||e.name==='AbortError')throw e}
   const ver=m=>{const v=m.match(/gemini-(\d+(?:\.\d+)?)/);return v?parseFloat(v[1]):0};
   const score=m=>ver(m)*10-(/lite/.test(m)?3:0)-(/preview|exp/.test(m)?1:0)+(/latest/.test(m)?5:0);
@@ -439,15 +460,14 @@ async function ask(b64,signal){
   let r,j;
   if(prov==='gemini'){
     const models=S.model?[S.model]:await geminiModels(key,signal);
-    let last=null;const errs=[];
+    let last=null,rs=[];const errs=[];
     for(const m of models){
       if(last)errs.push(last.message);
       try{
-        r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`,{method:'POST',signal,headers:{'content-type':'application/json','x-goog-api-key':key},
-          body:JSON.stringify({contents:[{role:'user',parts:[{inline_data:{mime_type:'image/jpeg',data:b64}},{text:PROMPT}]}],generationConfig:{temperature:0.2,responseMimeType:'application/json'}})});
+        ({r,j,reasons:rs}=await gfetch(`models/${encodeURIComponent(m)}:generateContent`,key,{method:'POST',signal,headers:{'content-type':'application/json'},
+          body:JSON.stringify({contents:[{role:'user',parts:[{inline_data:{mime_type:'image/jpeg',data:b64}},{text:PROMPT}]}],generationConfig:{temperature:0.2,responseMimeType:'application/json'}})}));
       }catch(e){if(e.name==='AbortError')throw e;throw err('network','Erreur réseau : '+e.message)}
-      j=await r.json().catch(()=>({}));
-      const det=`${m} · HTTP ${r.status}${j.error?.status?' '+j.error.status:''} : ${j.error?.message||''}`;
+      const det=`${m} · HTTP ${r.status}${j.error?.status?' '+j.error.status:''} : ${j.error?.message||''}${rs.length?' ['+rs.join(' ; ')+']':''}`;
       if(r.ok){
         const c=j.candidates?.[0],t=(c?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('');
         if(t){localStorage.setItem('dexgok',m);return t}
@@ -513,7 +533,7 @@ async function scan(src){
     fd.classList.remove('busy');$('#lens').classList.remove('busy');
     if(e.name==='AbortError')return;
     const M={network:"Impossible de joindre le service (réseau).",empty:"Le service n'a rien répondu.",location:"Google n'autorise pas ce service depuis votre pays.",rate_limited:"Trop de scans d'affilée, patientez une minute.",bad_key:"La clé est refusée par le service. Vérifiez-la dans les réglages.",bad_model:"Ce modèle n'existe pas ou plus. Videz le champ « Modèle » dans les réglages.",no_credit:"Le compte Claude n'a plus de crédit.",offline:"Pas de connexion Internet : le scan a besoin du réseau.",no_key:"Ajoutez une clé dans les réglages."};
-    st.innerHTML=esc(M[e.code]||'Analyse impossible.')+(e.message&&e.message!==e.code?'<br><small style="font-weight:400;color:var(--mute)">Détail : '+esc(e.message.slice(0,300))+'</small>':'');
+    st.innerHTML=esc(M[e.code]||'Analyse impossible.')+(e.message&&e.message!==e.code?'<br><small style="font-weight:400;color:var(--mute)">Détail : '+esc(hide(e.message).slice(0,400))+'</small>':'');
     if(e.code==='bad_key'||e.code==='bad_model')$('#cfg').open=true;
     return;
   }
@@ -532,21 +552,28 @@ $('#cam').addEventListener('change',e=>{scan(e.target.files[0]);e.target.value='
 $('#pick').addEventListener('change',e=>{scan(e.target.files[0]);e.target.value=''});
 $('#prov').value=S.prov;cfgUI();
 $('#prov').addEventListener('change',()=>{localStorage.setItem('dexprov',$('#prov').value);cfgUI();$('#cstat').textContent=''});
-$('#save').addEventListener('click',()=>{const p=$('#prov').value,k=$('#key').value.trim(),m=$('#model').value.trim();localStorage.setItem('dexprov',p);k?localStorage.setItem('dexkey_'+p,k):localStorage.removeItem('dexkey_'+p);m?localStorage.setItem('dexmodel_'+p,m):localStorage.removeItem('dexmodel_'+p);$('#cstat').textContent=k?'Enregistré sur cet appareil. Vous pouvez scanner.':'Aucune clé enregistrée.';if(k)$('#cfg').open=false});
+$('#save').addEventListener('click',()=>{
+  const p=$('#prov').value;let k=clean($('#key').value),m=clean($('#model').value),note='';
+  if(m&&!isModel(m)){if(isKey(m)&&(!k||!isKey(k)))k=m;m='';note=' Le champ « Modèle » contenait une clé : je l\'ai déplacée et le modèle est en automatique.'}
+  if(k&&!isKey(k)&&isModel(k)){k='';note=' Le champ « Clé » contenait un nom de modèle.'}
+  $('#key').value=k;$('#model').value=m;
+  localStorage.setItem('dexprov',p);k?localStorage.setItem('dexkey_'+p,k):localStorage.removeItem('dexkey_'+p);m?localStorage.setItem('dexmodel_'+p,m):localStorage.removeItem('dexmodel_'+p);
+  $('#cstat').textContent=(k?'Enregistré sur cet appareil. Vous pouvez scanner.':'Aucune clé enregistrée.')+note;if(k&&!note)$('#cfg').open=false});
 $('#test').addEventListener('click',async()=>{
-  const p=$('#prov').value,k=$('#key').value.trim(),cs=$('#cstat');
+  const p=$('#prov').value,k=clean($('#key').value),cs=$('#cstat');
   if(!k){cs.textContent='Collez d\'abord une clé.';return}
   cs.textContent='Test en cours…';
   try{
     if(p==='gemini'){
-      const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200',{headers:{'x-goog-api-key':k}}),j=await r.json().catch(()=>({}));
-      if(!r.ok){cs.textContent=`Clé refusée (HTTP ${r.status}) : ${j.error?.message||''}`;return}
+      localStorage.removeItem('dexgauth');
+      const {r,j,reasons}=await gfetch('models?pageSize=500',k);
+      if(!r.ok){cs.textContent=hide(`Clé refusée (HTTP ${r.status}) : ${j.error?.message||''} [${reasons.join(' ; ')}]`,k);return}
       const ms=(j.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes('generateContent')).map(m=>m.name.replace('models/',''));
       const fl=ms.filter(m=>/flash/.test(m)&&!/image|tts|audio|live|embed/.test(m));
       cs.textContent=`Clé valide ✔ ${ms.length} modèles accessibles. Modèles Flash : ${fl.slice(0,8).join(', ')||'aucun'}`;
     }else{
       const r=await fetch('https://api.anthropic.com/v1/models',{headers:{'x-api-key':k,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'}}),j=await r.json().catch(()=>({}));
-      cs.textContent=r.ok?`Clé valide ✔ (${(j.data||[]).length} modèles)`:`Clé refusée (HTTP ${r.status}) : ${j.error?.message||''}`;
+      cs.textContent=hide(r.ok?`Clé valide ✔ (${(j.data||[]).length} modèles)`:`Clé refusée (HTTP ${r.status}) : ${j.error?.message||''}`,k);
     }
   }catch(e){cs.textContent='Erreur réseau : '+e.message}
 });
