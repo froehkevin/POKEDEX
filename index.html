@@ -397,8 +397,8 @@ const isKey=k=>/^(AIza|AQ\.|sk-ant-)/.test(k)||(k.length>=30&&!isModel(k));
 const clean=v=>String(v||'').replace(/[\s"'«»“”]/g,'');
 const S={get prov(){return localStorage.getItem('dexprov')||'gemini'},get key(){const k=clean(localStorage.getItem('dexkey_'+this.prov)),m=clean(localStorage.getItem('dexmodel_'+this.prov));return isKey(k)||!isKey(m)?k:m},get model(){const m=clean(localStorage.getItem('dexmodel_'+this.prov));return isModel(m)?m.replace(/^models\//,''):''}};
 const hide=(t,k)=>{t=String(t||'');for(const x of [k,S.key,clean(localStorage.getItem('dexmodel_'+S.prov))])if(x&&x.length>8)t=t.split(x).join('•••');return t.replace(/\b(AIza[\w-]{10,}|AQ\.[\w.-]{10,}|sk-ant-[\w-]{10,})/g,'•••')};
-const DEF={gemini:'automatique',claude:'claude-sonnet-5-5'};
-const HELP={gemini:'Clé gratuite : ouvrez <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> avec un compte Google, touchez « Create API key », puis collez-la ici.',claude:'Clé payante : créez-la sur <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a> (compte avec crédit). Comptez environ un centime par scan.'};
+const DEF={gemini:'automatique',claude:'automatique (claude-haiku-5-5)'};
+const HELP={gemini:'Clé gratuite : ouvrez <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> avec un compte Google, touchez « Create API key », puis collez-la ici.',claude:'Clé payante : créez-la sur <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a> (compte avec crédit). Comptez moins d\'un centime par scan.'};
 function cfgUI(){
   const p=$('#prov').value;$('#key').value=localStorage.getItem('dexkey_'+p)||'';$('#model').value=localStorage.getItem('dexmodel_'+p)||'';$('#model').placeholder=DEF[p];$('#keyhelp').innerHTML=HELP[p];
 }
@@ -452,16 +452,22 @@ async function geminiModels(key,signal){
   let fl=list.filter(m=>/^gemini.*flash/.test(m)&&!/image|tts|audio|live|embed|thinking|native/.test(m)).sort((a,b)=>score(b)-score(a));
   if(!fl.length)fl=['gemini-flash-latest','gemini-3.8-flash','gemini-3.6-flash','gemini-2.5-flash'];
   if(ok&&(!list.length||list.includes(ok)))fl=[ok,...fl.filter(m=>m!==ok)];
-  return [...new Set(fl)].slice(0,4);
+  // ordre : le plus récent, puis des familles différentes (Lite, versions stables plus anciennes) pour contourner une surcharge
+  const uniq=[...new Set(fl)],out=[],fam=m=>(/lite/.test(m)?'L':'F')+Math.floor(ver(m));
+  for(const m of uniq)if(!out.some(o=>fam(o)===fam(m)))out.push(m);
+  for(const m of uniq)if(!out.includes(m))out.push(m);
+  return out.slice(0,6);
 }
 async function ask(b64,signal){
-  const key=S.key,prov=S.prov,model=S.model||DEF[prov];
+  const key=S.key,prov=/^sk-ant-/.test(key)?'claude':/^(AIza|AQ\.)/.test(key)?'gemini':S.prov;
   if(!key)throw err('no_key');
   let r,j;
   if(prov==='gemini'){
-    const models=S.model?[S.model]:await geminiModels(key,signal);
+    const models=S.model&&/^gemini/.test(S.model)?[S.model]:await geminiModels(key,signal);
     let last=null,rs=[],netTries=0;const errs=[],t0=performance.now();
-    for(const m of models){
+    for(let round=0;round<2;round++){
+    if(round){if(!last||last.code!=='busy')break;$('#sstat').textContent='Google est surchargé, nouvel essai dans 4 s…';await new Promise(z=>setTimeout(z,4000));$('#sstat').textContent='Analyse en cours (nouvel essai)…'}
+    for(const m of (round?models.slice(0,3):models)){
       if(last)errs.push(last.message);
       try{
         ({r,j,reasons:rs}=await gfetch(`models/${encodeURIComponent(m)}:generateContent`,key,{method:'POST',signal,headers:{'content-type':'application/json'},
@@ -482,17 +488,33 @@ async function ask(b64,signal){
       const msg=j.error?.message||'';
       if(/API key|API_KEY/i.test(msg)||r.status===401||r.status===403&&/key|permission/i.test(msg))throw err('bad_key',det);
       if(/location is not supported/i.test(msg))throw err('location',det);
-      last=err(r.status===429?'rate_limited':r.status===404?'bad_model':'http',det);
+      last=err(r.status===503||r.status===500||r.status===529?'busy':r.status===429?'rate_limited':r.status===404?'bad_model':'http',det);
     }
-    if(last&&errs.length)last.message=[...errs,last.message].join(' ‖ ');
+    }
+    if(last&&errs.length)last.message=[...errs,last.message].map(x=>x.replace(/ : This model is currently experiencing high demand.*$/,' : surchargé')).join(' ‖ ');
     if(last&&last.code==='bad_model')last.code='http';
     throw last||err('http','Aucun modèle Gemini disponible pour cette clé.');
   }
-  r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',signal,headers:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-    body:JSON.stringify({model,max_tokens:800,messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:'image/jpeg',data:b64}},{type:'text',text:PROMPT}]}]})});
-  j=await r.json().catch(()=>({}));
-  if(!r.ok)throw err(r.status===429?'rate_limited':r.status===401||r.status===403?'bad_key':r.status===404?'bad_model':r.status===400&&/credit/i.test(j.error?.message||'')?'no_credit':'http',j.error?.message);
-  return (j.content||[]).map(p=>p.text||'').join('');
+  const cms=S.model&&/^claude/.test(S.model)?[S.model]:['claude-haiku-5-5','claude-sonnet-5-5'];let lastc=null;const cerrs=[];
+  for(let round=0;round<2;round++){
+    if(round){if(!lastc||lastc.code!=='busy')break;$('#sstat').textContent='Claude est surchargé, nouvel essai dans 4 s…';await new Promise(z=>setTimeout(z,4000))}
+    for(const m of cms){
+      if(lastc)cerrs.push(lastc.message);
+      try{
+        r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',signal,headers:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+          body:JSON.stringify({model:m,max_tokens:800,messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:'image/jpeg',data:b64}},{type:'text',text:PROMPT}]}]})});
+      }catch(e){if(signal?.aborted)throw e;lastc=err('network',`Erreur réseau : ${e.message} (${m})`);continue}
+      j=await r.json().catch(()=>({}));
+      const det=`${m} · HTTP ${r.status} : ${j.error?.type||''} ${j.error?.message||''}`;
+      if(r.ok){const t=(j.content||[]).map(p=>p.text||'').join('');if(t)return t;lastc=err('empty',m+' · réponse vide');continue}
+      if(r.status===401||r.status===403)throw err('bad_key',det);
+      if(/credit balance/i.test(j.error?.message||''))throw err('no_credit',det);
+      lastc=err(r.status===529||r.status>=500?'busy':r.status===429?'rate_limited':r.status===404?'bad_model':'http',det);
+    }
+  }
+  if(lastc&&cerrs.length)lastc.message=[...cerrs,lastc.message].join(' ‖ ');
+  if(lastc&&lastc.code==='bad_model'&&!S.model)lastc.code='http';
+  throw lastc||err('http');
 }
 function match(g){
   if(!g)return null;
@@ -538,7 +560,7 @@ async function scan(src){
   }catch(e){
     fd.classList.remove('busy');$('#lens').classList.remove('busy');
     if(e.name==='AbortError')return;
-    const M={network:"Impossible de joindre le service (réseau).",empty:"Le service n'a rien répondu.",location:"Google n'autorise pas ce service depuis votre pays.",rate_limited:"Trop de scans d'affilée, patientez une minute.",bad_key:"La clé est refusée par le service. Vérifiez-la dans les réglages.",bad_model:"Ce modèle n'existe pas ou plus. Videz le champ « Modèle » dans les réglages.",no_credit:"Le compte Claude n'a plus de crédit.",offline:"Pas de connexion Internet : le scan a besoin du réseau.",no_key:"Ajoutez une clé dans les réglages."};
+    const M={busy:"Les serveurs de Google sont surchargés en ce moment. Réessayez dans une minute.",network:"Impossible de joindre le service (réseau).",empty:"Le service n'a rien répondu.",location:"Google n'autorise pas ce service depuis votre pays.",rate_limited:"Trop de scans d'affilée, patientez une minute.",bad_key:"La clé est refusée par le service. Vérifiez-la dans les réglages.",bad_model:"Ce modèle n'existe pas ou plus. Videz le champ « Modèle » dans les réglages.",no_credit:"Le compte Claude n'a plus de crédit.",offline:"Pas de connexion Internet : le scan a besoin du réseau.",no_key:"Ajoutez une clé dans les réglages."};
     st.innerHTML=esc(M[e.code]||'Analyse impossible.')+(e.message&&e.message!==e.code?'<br><small style="font-weight:400;color:var(--mute)">Détail : '+esc(hide(e.message).slice(0,400))+'</small>':'');
     if(e.code==='bad_key'||e.code==='bad_model')$('#cfg').open=true;
     return;
@@ -559,9 +581,12 @@ $('#pick').addEventListener('change',e=>{scan(e.target.files[0]);e.target.value=
 $('#prov').value=S.prov;cfgUI();
 $('#prov').addEventListener('change',()=>{localStorage.setItem('dexprov',$('#prov').value);cfgUI();$('#cstat').textContent=''});
 $('#save').addEventListener('click',()=>{
-  const p=$('#prov').value;let k=clean($('#key').value),m=clean($('#model').value),note='';
+  let p=$('#prov').value,k=clean($('#key').value),m=clean($('#model').value),note='';
   if(m&&!isModel(m)){if(isKey(m)&&(!k||!isKey(k)))k=m;m='';note=' Le champ « Modèle » contenait une clé : je l\'ai déplacée et le modèle est en automatique.'}
   if(k&&!isKey(k)&&isModel(k)){k='';note=' Le champ « Clé » contenait un nom de modèle.'}
+  const dp=/^sk-ant-/.test(k)?'claude':/^(AIza|AQ\.)/.test(k)?'gemini':p;
+  if(dp!==p){p=dp;$('#prov').value=p;$('#keyhelp').innerHTML=HELP[p];$('#model').placeholder=DEF[p];note+=p==='claude'?' Clé Claude reconnue : le service Claude est sélectionné.':' Clé Google reconnue : le service Gemini est sélectionné.'}
+  if(m&&!(p==='claude'?/^claude/:/^gemini/).test(m))m='';
   $('#key').value=k;$('#model').value=m;
   localStorage.setItem('dexprov',p);k?localStorage.setItem('dexkey_'+p,k):localStorage.removeItem('dexkey_'+p);m?localStorage.setItem('dexmodel_'+p,m):localStorage.removeItem('dexmodel_'+p);
   $('#cstat').textContent=(k?'Enregistré sur cet appareil. Vous pouvez scanner.':'Aucune clé enregistrée.')+note;if(k&&!note)$('#cfg').open=false});
