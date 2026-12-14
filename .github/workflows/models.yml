@@ -19,6 +19,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b modeles-source
           git add models
-          git commit -m "Modèle et empreintes pour la reconnaissance locale" || echo rien
-          git push
+          git commit -m "Modèle MobileCLIP-S0 (source) et empreintes des noms" || echo rien
+          git push -f origin modeles-source
