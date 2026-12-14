@@ -1,1 +1,1 @@
-Xenova/mobileclip_s0,Xenova/clip-vit-base-patch16,Xenova/clip-vit-base-patch32
+Xenova/mobileclip_s0
