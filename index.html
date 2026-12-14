@@ -393,7 +393,7 @@ function step(d){
 
 /* scanner */
 const S={get prov(){return localStorage.getItem('dexprov')||'gemini'},get key(){return localStorage.getItem('dexkey_'+this.prov)||''},get model(){return localStorage.getItem('dexmodel_'+this.prov)||''}};
-const DEF={gemini:'gemini-flash-latest',claude:'claude-sonnet-5-5'};
+const DEF={gemini:'automatique',claude:'claude-sonnet-5-5'};
 const HELP={gemini:'Clé gratuite : ouvrez <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> avec un compte Google, touchez « Create API key », puis collez-la ici.',claude:'Clé payante : créez-la sur <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a> (compte avec crédit). Comptez environ un centime par scan.'};
 function cfgUI(){
   const p=$('#prov').value;$('#key').value=localStorage.getItem('dexkey_'+p)||'';$('#model').value=localStorage.getItem('dexmodel_'+p)||'';$('#model').placeholder=DEF[p];$('#keyhelp').innerHTML=HELP[p];
@@ -419,14 +419,29 @@ Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
 {"pokemons":[{"numero":25,"nom_en":"Pikachu","nom_fr":"Pikachu","identifiant":"pikachu","confiance":0.95,"indice":"en français, ce qui a permis de le reconnaître (8 à 15 mots)"}],"support":"carte|figurine|peluche|écran|dessin|photo|autre","remarque":"phrase courte en français"}
 "numero" est le numéro du Pokédex national. "identifiant" est le nom de la forme au format PokéAPI (ex. raichu-alola, charizard-mega-x, charizard-gmax, darmanitan-galar-standard, pikachu) ; mets la forme normale si rien n'indique une forme spéciale. "confiance" va de 0 à 1. Si aucun Pokémon n'est visible, renvoie "pokemons":[] et explique dans "remarque".`;
 function err(code,msg){const e=new Error(msg||code);e.code=code;return e}
+async function geminiModels(key,signal){
+  const ok=localStorage.getItem('dexgok');let list=[];
+  try{
+    const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=500',{signal,headers:{'x-goog-api-key':key}}),j=await r.json().catch(()=>({}));
+    if(r.ok)list=(j.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes('generateContent')).map(m=>m.name.replace('models/',''));
+    else if(r.status===400||r.status===401||r.status===403)throw err('bad_key',`liste des modèles · HTTP ${r.status} : ${j.error?.message||''}`);
+  }catch(e){if(e.code==='bad_key'||e.name==='AbortError')throw e}
+  const ver=m=>{const v=m.match(/gemini-(\d+(?:\.\d+)?)/);return v?parseFloat(v[1]):0};
+  const score=m=>ver(m)*10-(/lite/.test(m)?3:0)-(/preview|exp/.test(m)?1:0)+(/latest/.test(m)?5:0);
+  let fl=list.filter(m=>/^gemini.*flash/.test(m)&&!/image|tts|audio|live|embed|thinking|native/.test(m)).sort((a,b)=>score(b)-score(a));
+  if(!fl.length)fl=['gemini-flash-latest','gemini-3.8-flash','gemini-3.6-flash','gemini-2.5-flash'];
+  if(ok&&(!list.length||list.includes(ok)))fl=[ok,...fl.filter(m=>m!==ok)];
+  return [...new Set(fl)].slice(0,4);
+}
 async function ask(b64,signal){
   const key=S.key,prov=S.prov,model=S.model||DEF[prov];
   if(!key)throw err('no_key');
   let r,j;
   if(prov==='gemini'){
-    const models=S.model?[S.model]:['gemini-flash-latest','gemini-2.5-flash','gemini-flash-lite-latest','gemini-2.0-flash'];
-    let last=null;
+    const models=S.model?[S.model]:await geminiModels(key,signal);
+    let last=null;const errs=[];
     for(const m of models){
+      if(last)errs.push(last.message);
       try{
         r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`,{method:'POST',signal,headers:{'content-type':'application/json','x-goog-api-key':key},
           body:JSON.stringify({contents:[{role:'user',parts:[{inline_data:{mime_type:'image/jpeg',data:b64}},{text:PROMPT}]}],generationConfig:{temperature:0.2,responseMimeType:'application/json'}})});
@@ -435,7 +450,7 @@ async function ask(b64,signal){
       const det=`${m} · HTTP ${r.status}${j.error?.status?' '+j.error.status:''} : ${j.error?.message||''}`;
       if(r.ok){
         const c=j.candidates?.[0],t=(c?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('');
-        if(t)return t;
+        if(t){localStorage.setItem('dexgok',m);return t}
         last=err('empty',`${m} · réponse vide (${c?.finishReason||j.promptFeedback?.blockReason||'sans raison'})`);continue;
       }
       const msg=j.error?.message||'';
@@ -443,7 +458,9 @@ async function ask(b64,signal){
       if(/location is not supported/i.test(msg))throw err('location',det);
       last=err(r.status===429?'rate_limited':r.status===404?'bad_model':'http',det);
     }
-    throw last;
+    if(last&&errs.length)last.message=[...errs,last.message].join(' ‖ ');
+    if(last&&last.code==='bad_model')last.code='http';
+    throw last||err('http','Aucun modèle Gemini disponible pour cette clé.');
   }
   r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',signal,headers:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
     body:JSON.stringify({model,max_tokens:800,messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:'image/jpeg',data:b64}},{type:'text',text:PROMPT}]}]})});
